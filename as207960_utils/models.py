@@ -9,6 +9,31 @@ import json
 import keycloak.exceptions
 
 
+PROTECTION_RESOURCE_PATH = "/authz/protection/resource_set"
+OWNER_RESOURCE_PATH = "/uma-owner/resource_set"
+
+
+def create_resource(uma_client, token, **kwargs):
+    """
+    Register a UMA resource. Since Keycloak 26 the Protection API ignores "owner" and
+    makes the caller (the service account) the owner, so resources with an owner go to
+    the uma-owner endpoint from the AS207960 Keycloak plugin, which takes the same body.
+    """
+    if not kwargs.get("owner"):
+        return uma_client.resource_set_create(token, **kwargs)
+
+    endpoint = uma_client.well_known['resource_registration_endpoint']
+    if not endpoint.endswith(PROTECTION_RESOURCE_PATH):
+        raise ValueError(f"Unexpected resource registration endpoint: {endpoint}")
+    endpoint = endpoint[:-len(PROTECTION_RESOURCE_PATH)] + OWNER_RESOURCE_PATH
+
+    return uma_client._realm.client.post(
+        endpoint,
+        data=uma_client._get_data(**kwargs),
+        headers=uma_client.get_headers(token)
+    )
+
+
 def sync_resource_to_keycloak(self, display_name, scopes, urn, view_name, super_save, args, kwargs):
     uma_client = django_keycloak_auth.clients.get_uma_client()
     token = django_keycloak_auth.clients.get_access_token()
@@ -34,10 +59,7 @@ def sync_resource_to_keycloak(self, display_name, scopes, urn, view_name, super_
             else:
                 create_kwargs['owner'] = self.user.username
 
-        d = uma_client.resource_set_create(
-            token,
-            **create_kwargs
-        )
+        d = create_resource(uma_client, token, **create_kwargs)
         self.resource_id = d['_id']
         super_save()
     else:
